@@ -1,0 +1,8 @@
+/target/
+/kernel/qsee/*.o
+/kernel/qsee/*.ko
+/kernel/qsee/*.mod
+/kernel/qsee/*.mod.c
+/kernel/qsee/.*.cmd
+/kernel/qsee/Module.symvers
+/kernel/qsee/modules.order

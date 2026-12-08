@@ -1,0 +1,18 @@
+[package]
+name = "trustzone"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-only"
+publish = false
+
+[[test]]
+name = "qsee_firmware"
+path = "kernel/qsee/firmware_test.rs"
+
+[[test]]
+name = "qsee_image_owner"
+path = "kernel/qsee/image_owner_test.rs"
+
+[[test]]
+name = "qsee_cma"
+path = "kernel/qsee/cma_test.rs"

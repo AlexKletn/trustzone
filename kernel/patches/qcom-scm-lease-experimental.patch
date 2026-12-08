@@ -1,0 +1,123 @@
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -31,6 +31,7 @@
+ #include <linux/remoteproc.h>
+ #include <linux/sizes.h>
+ #include <linux/types.h>
++#include <linux/wait.h>
+ 
+ #include <dt-bindings/interrupt-controller/arm-gic.h>
+ 
+@@ -187,6 +188,66 @@
+ 
+ static struct qcom_scm *__scm;
+ 
++struct qcom_scm_lease {
++	struct qcom_scm *scm;
++};
++
++static DEFINE_SPINLOCK(qcom_scm_lease_lock);
++static DECLARE_WAIT_QUEUE_HEAD(qcom_scm_lease_wait);
++static unsigned int qcom_scm_lease_count;
++static bool qcom_scm_lease_accepting;
++
++struct qcom_scm_lease *qcom_scm_lease_get(void)
++{
++	struct qcom_scm_lease *lease;
++	unsigned long flags;
++	int error = 0;
++
++	lease = kmalloc(sizeof(*lease), GFP_KERNEL);
++	if (!lease)
++		return ERR_PTR(-ENOMEM);
++	if (!try_module_get(THIS_MODULE)) {
++		kfree(lease);
++		return ERR_PTR(-ENODEV);
++	}
++	spin_lock_irqsave(&qcom_scm_lease_lock, flags);
++	if (!qcom_scm_lease_accepting || !__scm)
++		error = -ENODEV;
++	else if (qcom_scm_lease_count == UINT_MAX)
++		error = -EOVERFLOW;
++	else {
++		lease->scm = __scm;
++		WRITE_ONCE(qcom_scm_lease_count, qcom_scm_lease_count + 1);
++	}
++	spin_unlock_irqrestore(&qcom_scm_lease_lock, flags);
++	if (error) {
++		module_put(THIS_MODULE);
++		kfree(lease);
++		return ERR_PTR(error);
++	}
++	return lease;
++}
++EXPORT_SYMBOL_GPL(qcom_scm_lease_get);
++
++struct device *qcom_scm_lease_device(struct qcom_scm_lease *lease)
++{
++	return lease->scm->dev;
++}
++EXPORT_SYMBOL_GPL(qcom_scm_lease_device);
++
++void qcom_scm_lease_put(struct qcom_scm_lease *lease)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&qcom_scm_lease_lock, flags);
++	WRITE_ONCE(qcom_scm_lease_count, qcom_scm_lease_count - 1);
++	spin_unlock_irqrestore(&qcom_scm_lease_lock, flags);
++	kfree(lease);
++	wake_up_all(&qcom_scm_lease_wait);
++	module_put(THIS_MODULE);
++}
++EXPORT_SYMBOL_GPL(qcom_scm_lease_put);
++
+ static int qcom_scm_clk_enable(void)
+ {
+ 	int ret;
+@@ -3430,9 +3491,22 @@
+ 	/* Initialize the Gunyah watchdog platform device. */
+ 	qcom_scm_gunyah_wdt_init(scm);
+ 
++	spin_lock_irq(&qcom_scm_lease_lock);
++	qcom_scm_lease_accepting = true;
++	spin_unlock_irq(&qcom_scm_lease_lock);
++
+ 	return 0;
+ }
+ 
++static void qcom_scm_remove(struct platform_device *pdev)
++{
++	spin_lock_irq(&qcom_scm_lease_lock);
++	qcom_scm_lease_accepting = false;
++	spin_unlock_irq(&qcom_scm_lease_lock);
++	wait_event(qcom_scm_lease_wait, READ_ONCE(qcom_scm_lease_count) == 0);
++	smp_store_release(&__scm, NULL);
++}
++
+ static void qcom_scm_shutdown(struct platform_device *pdev)
+ {
+ 	/* Clean shutdown, disable download mode to allow normal restart */
+@@ -3460,6 +3534,7 @@
+ 		.suppress_bind_attrs = true,
+ 	},
+ 	.probe = qcom_scm_probe,
++	.remove = qcom_scm_remove,
+ 	.shutdown = qcom_scm_shutdown,
+ };
+ 
+--- a/include/linux/firmware/qcom/qcom_scm.h
++++ b/include/linux/firmware/qcom/qcom_scm.h
+@@ -61,6 +61,12 @@
+ 
+ bool qcom_scm_is_available(void);
+ 
++struct device;
++struct qcom_scm_lease;
++struct qcom_scm_lease *qcom_scm_lease_get(void);
++struct device *qcom_scm_lease_device(struct qcom_scm_lease *lease);
++void qcom_scm_lease_put(struct qcom_scm_lease *lease);
++
+ int qcom_scm_set_cold_boot_addr(void *entry);
+ int qcom_scm_set_warm_boot_addr(void *entry);
+ void qcom_scm_cpu_power_down(u32 flags);
